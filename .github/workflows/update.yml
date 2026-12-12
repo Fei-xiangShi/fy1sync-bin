@@ -28,7 +28,7 @@ jobs:
       - name: Install tools
         run: pacman -Syu --noconfirm --needed git openssh pacman-contrib jq
 
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Prepare workspace
         run: |
@@ -71,13 +71,14 @@ jobs:
           AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
           AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
         run: |
-          install -dm700 ~/.ssh
-          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
-          chmod 600 ~/.ssh/aur
-          cat > ~/.ssh/known_hosts <<'KEYS'
+          sshdir="$RUNNER_TEMP/aur-ssh"
+          install -dm700 "$sshdir"
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > "$sshdir/key"
+          chmod 600 "$sshdir/key"
+          cat > "$sshdir/known_hosts" <<'KEYS'
           aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN
           KEYS
-          export GIT_SSH_COMMAND='ssh -i ~/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes'
+          export GIT_SSH_COMMAND="ssh -i $sshdir/key -o IdentitiesOnly=yes -o UserKnownHostsFile=$sshdir/known_hosts -o StrictHostKeyChecking=yes"
           git clone "ssh://aur@aur.archlinux.org/$AUR_PKG.git" /tmp/aur
           cp $AUR_FILES /tmp/aur/
           cd /tmp/aur

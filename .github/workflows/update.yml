@@ -1,0 +1,92 @@
+name: Update and publish to AUR
+
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+  push:
+    branches: [master]
+    paths: ['PKGBUILD', 'fy1sync.desktop', '.github/workflows/update.yml']
+
+concurrency:
+  group: aur-publish
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM_REPO: Fy1ng/Fy1Sync
+  AUR_PKG: fy1sync-bin
+  AUR_FILES: PKGBUILD .SRCINFO fy1sync.desktop .gitignore
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    container: archlinux:base-devel
+    steps:
+      - name: Install tools
+        run: pacman -Syu --noconfirm --needed git openssh pacman-contrib jq
+
+      - uses: actions/checkout@v4
+
+      - name: Prepare workspace
+        run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          useradd -m builder
+          chown -R builder: "$GITHUB_WORKSPACE"
+
+      - name: Check upstream release
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest=$(curl -fsSL -H "Authorization: Bearer $GH_TOKEN" \
+            "https://api.github.com/repos/$UPSTREAM_REPO/releases/latest" | jq -r .tag_name)
+          latest=${latest#v}
+          current=$(sed -n 's/^pkgver=//p' PKGBUILD)
+          echo "current=$current latest=$latest"
+          if [ -n "$latest" ] && [ "$latest" != null ] && [ "$(vercmp "$latest" "$current")" -gt 0 ]; then
+            sed -i -e "s/^pkgver=.*/pkgver=$latest/" -e "s/^pkgrel=.*/pkgrel=1/" PKGBUILD
+            echo "bumped=$latest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Update checksums and test build
+        run: |
+          su builder -c 'updpkgsums && makepkg -f --nodeps --noconfirm && makepkg --printsrcinfo > .SRCINFO'
+
+      - name: Commit back to GitHub
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add PKGBUILD .SRCINFO
+          if ! git diff --cached --quiet; then
+            git commit -m "Update to $(sed -n 's/^pkgver=//p' PKGBUILD)-$(sed -n 's/^pkgrel=//p' PKGBUILD)"
+            git push
+          fi
+
+      - name: Publish to AUR
+        env:
+          AUR_SSH_PRIVATE_KEY: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          AUR_USERNAME: ${{ secrets.AUR_USERNAME }}
+          AUR_EMAIL: ${{ secrets.AUR_EMAIL }}
+        run: |
+          install -dm700 ~/.ssh
+          printf '%s\n' "$AUR_SSH_PRIVATE_KEY" > ~/.ssh/aur
+          chmod 600 ~/.ssh/aur
+          cat > ~/.ssh/known_hosts <<'KEYS'
+          aur.archlinux.org ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEuBKrPzbawxA/k2g6NcyV5jmqwJ2s+zpgZGZ7tpLIcN
+          KEYS
+          export GIT_SSH_COMMAND='ssh -i ~/.ssh/aur -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes'
+          git clone "ssh://aur@aur.archlinux.org/$AUR_PKG.git" /tmp/aur
+          cp $AUR_FILES /tmp/aur/
+          cd /tmp/aur
+          git config user.name "$AUR_USERNAME"
+          git config user.email "$AUR_EMAIL"
+          git add $AUR_FILES
+          if git diff --cached --quiet; then
+            echo "AUR already up to date"
+          else
+            git commit -m "Update to $(sed -n 's/^pkgver=//p' PKGBUILD)-$(sed -n 's/^pkgrel=//p' PKGBUILD)"
+            git push origin master
+          fi
